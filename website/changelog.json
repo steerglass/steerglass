@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.5.3",
+    "date": "2026-12-03",
+    "title": "Run a CronJob now",
+    "items": [
+      "CronJobs have a Run now action: it starts a Job right away from the CronJob's job template, like kubectl create job --from=cronjob. The Job is named after the CronJob with a -manual- suffix and belongs to it, so it shows up with the CronJob's other runs. Production clusters ask first."
+    ]
+  },
+  {
     "version": "0.5.2",
     "date": "2026-11-20",
     "title": "Reconnects after a cluster is recreated",
