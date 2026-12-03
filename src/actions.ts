@@ -97,6 +97,19 @@ export function actionsFor(ref: ObjRef): Action[] {
         on ? "Suspend" : "Resume",
         () => attempt(`${on ? "Suspended" : "Resumed"} ${ref.name}`, () => api.suspendCronjob(ref.context, ref.namespace!, ref.name, on)),
       );
+    list.push({
+      id: "trigger",
+      label: "Run now",
+      run: () =>
+        guardProd(ref.context, `Run ${describe(ref)} now?`, "A new Job starts right away from its job template, outside the schedule.", "Run now", async () => {
+          try {
+            const job = await api.triggerCronjob(ref.context, ref.namespace!, ref.name);
+            st().toast(`Started job ${job}`, "success");
+          } catch (e) {
+            st().toast(errText(e), "error");
+          }
+        }),
+    });
     list.push({ id: "suspend", label: "Suspend", run: suspend(true) });
     list.push({ id: "resume", label: "Resume", run: suspend(false) });
   }

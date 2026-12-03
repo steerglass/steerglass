@@ -143,6 +143,7 @@ pub fn run() {
             commands::rollout_restart,
             commands::set_cordon,
             commands::suspend_cronjob,
+            commands::trigger_cronjob,
             streams::stream_stop,
             streams::watch_start,
             streams::logs_start,

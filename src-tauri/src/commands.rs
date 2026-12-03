@@ -2,8 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
-use kube::api::{Api, DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, ApiResource, DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams};
 use kube::discovery::{Discovery, Scope};
+use kube::core::GroupVersionKind;
 use kube::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -570,11 +571,85 @@ pub async fn suspend_cronjob(
     merge_patch(&state, &context, &kind, Some(&namespace), &name, json!({"spec": {"suspend": suspend}})).await
 }
 
+/// Name for a Job started by hand: `<cronjob>-manual-<5 base-36 digits>`, at most 63 characters.
+fn manual_job_name(cronjob: &str, millis: i64) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut n = millis.unsigned_abs();
+    let mut suffix = [b'0'; 5];
+    for c in suffix.iter_mut().rev() {
+        *c = DIGITS[(n % 36) as usize];
+        n /= 36;
+    }
+    let base: String = cronjob.chars().take(63 - "-manual-".len() - 5).collect();
+    format!("{}-manual-{}", base.trim_end_matches(['-', '.']), std::str::from_utf8(&suffix).unwrap())
+}
+
+/// The Job a CronJob would start, built from its jobTemplate. Like `kubectl create job --from=cronjob/<name>`.
+fn job_from_cronjob(cronjob: &Value, name: &str) -> Result<Value> {
+    let template = cronjob.pointer("/spec/jobTemplate").ok_or_else(|| Error::msg("The CronJob has no jobTemplate"))?;
+    let meta = template.get("metadata").cloned().unwrap_or_else(|| json!({}));
+    let mut annotations = meta.get("annotations").cloned().unwrap_or_else(|| json!({}));
+    annotations["cronjob.kubernetes.io/instantiate"] = json!("manual");
+    Ok(json!({
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": name,
+            "namespace": cronjob.pointer("/metadata/namespace"),
+            "labels": meta.get("labels").cloned().unwrap_or_else(|| json!({})),
+            "annotations": annotations,
+            "ownerReferences": [{
+                "apiVersion": "batch/v1",
+                "kind": "CronJob",
+                "name": cronjob.pointer("/metadata/name"),
+                "uid": cronjob.pointer("/metadata/uid"),
+                "controller": true,
+            }],
+        },
+        "spec": template.get("spec").cloned().unwrap_or_else(|| json!({})),
+    }))
+}
+
+/// Starts a Job from a CronJob now, outside its schedule. Returns the Job's name.
+#[tauri::command]
+pub async fn trigger_cronjob(state: State<'_, AppState>, context: String, namespace: String, name: String) -> Result<String> {
+    let client = state.client(&context).await?;
+    let cronjobs: Api<DynamicObject> = Api::namespaced_with(client.clone(), &namespace, &ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk("batch", "v1", "CronJob"), "cronjobs"));
+    let cronjob = serde_json::to_value(cronjobs.get(&name).await?)?;
+    let job_name = manual_job_name(&name, chrono::Utc::now().timestamp_millis());
+    let job: DynamicObject = serde_json::from_value(job_from_cronjob(&cronjob, &job_name)?)?;
+    let jobs: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk("batch", "v1", "Job"), "jobs"));
+    jobs.create(&PostParams { field_manager: Some(FIELD_MANAGER.into()), ..Default::default() }, &job).await?;
+    Ok(job_name)
+}
+
 
 #[cfg(test)]
 mod status_edit_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn manual_job_names() {
+        assert_eq!(manual_job_name("backup", 0), "backup-manual-00000");
+        let long = "a".repeat(52);
+        let n = manual_job_name(&long, 1_764_000_000_000);
+        assert_eq!(n.len(), 63);
+        assert!(n.starts_with(&"a".repeat(50)));
+        assert_eq!(manual_job_name(&format!("{}-b", "x".repeat(49)), 0), format!("{}-manual-00000", "x".repeat(49)));
+    }
+
+    #[test]
+    fn job_from_cronjob_copies_the_template() {
+        let cj = json!({"metadata": {"name": "backup", "namespace": "ops", "uid": "u1"},
+            "spec": {"jobTemplate": {"metadata": {"labels": {"app": "b"}}, "spec": {"backoffLimit": 1, "template": {"spec": {"containers": []}}}}}});
+        let job = job_from_cronjob(&cj, "backup-manual-00000").unwrap();
+        assert_eq!(job["metadata"]["namespace"], "ops");
+        assert_eq!(job["metadata"]["labels"]["app"], "b");
+        assert_eq!(job["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"], "manual");
+        assert_eq!(job["metadata"]["ownerReferences"][0]["uid"], "u1");
+        assert_eq!(job["spec"]["backoffLimit"], 1);
+    }
 
     #[test]
     fn finds_status_edits_and_the_matching_spec_field() {

@@ -81,7 +81,7 @@ in your terminal, even when the app is started from the Finder or the Start menu
 
 **Change things safely**
 - Edit YAML, apply manifests (server-side apply), scale, rollout restart, delete, cordon/uncordon,
-  suspend/resume CronJobs.
+  suspend/resume CronJobs or run one now.
 - Production clusters ask before every change, with the cluster shown in red; deleting there means
   typing the object's name.
 

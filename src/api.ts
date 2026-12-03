@@ -264,6 +264,7 @@ export const api = {
   setCordon: (context: string, name: string, cordon: boolean) => invoke<void>("set_cordon", { context, name, cordon }),
   suspendCronjob: (context: string, namespace: string, name: string, suspend: boolean) =>
     invoke<void>("suspend_cronjob", { context, namespace, name, suspend }),
+  triggerCronjob: (context: string, namespace: string, name: string) => invoke<string>("trigger_cronjob", { context, namespace, name }),
   stopStream: (id: number) => invoke<void>("stream_stop", { id }),
 
   async watch(
